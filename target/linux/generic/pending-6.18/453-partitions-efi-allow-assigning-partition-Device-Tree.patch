@@ -75,6 +75,7 @@ Signed-off-by: ViKing <viking.yfy@qq.com>
  			continue;
  
 -		put_partition(state, i+1, start * ssz, size * ssz);
+
 +		of_put_partition(state, i + 1, start * ssz, size * ssz,
 +				 find_partition_of_node(partitions_np, &ptes[i]));
  
