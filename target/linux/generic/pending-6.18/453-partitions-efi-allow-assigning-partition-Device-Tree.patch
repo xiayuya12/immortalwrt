@@ -74,7 +74,7 @@ Signed-off-by: ViKing <viking.yfy@qq.com>
  		if (!is_pte_valid(&ptes[i], last_lba(state->disk)))
  			continue;
  
--		put_partition(state, i + 1, start * ssz, size * ssz);
+-		put_partition(state, i+1, start * ssz, size * ssz);
 +		of_put_partition(state, i + 1, start * ssz, size * ssz,
 +				 find_partition_of_node(partitions_np, &ptes[i]));
  
