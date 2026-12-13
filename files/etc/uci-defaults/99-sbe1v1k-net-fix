@@ -1,0 +1,60 @@
+#!/bin/sh
+
+WAN_IF=""
+LAN_IFS=""
+
+for dev in /sys/class/net/eth*; do
+	[ -e "$dev" ] || continue
+	ifname=$(basename "$dev")
+	if ethtool "$ifname" 2>/dev/null | grep -q "10000base"; then
+		WAN_IF="$ifname"
+	else
+		LAN_IFS="$LAN_IFS $ifname"
+	fi
+done
+
+if [ -z "$WAN_IF" ]; then
+	WAN_IF="eth0"
+	LAN_IFS="eth1 eth2 eth3"
+fi
+
+uci -q delete network.wan
+uci -q delete network.wan6
+uci -q delete network.lan
+uci -q delete network.@device[0]
+
+uci set network.lan_dev=device
+uci set network.lan_dev.name='br-lan'
+uci set network.lan_dev.type='bridge'
+for lif in $LAN_IFS; do
+	uci add_list network.lan_dev.ports="$lif"
+done
+
+uci set network.lan=interface
+uci set network.lan.device='br-lan'
+uci set network.lan.proto='static'
+uci set network.lan.ipaddr='192.168.6.1'
+uci set network.lan.netmask='255.255.255.0'
+
+uci set network.wan=interface
+uci set network.wan.device="$WAN_IF"
+uci set network.wan.proto='dhcp'
+
+uci set network.wan6=interface
+uci set network.wan6.device="$WAN_IF"
+uci set network.wan6.proto='dhcpv6'
+
+uci set dhcp.lan=dhcp
+uci set dhcp.lan.interface='lan'
+uci set dhcp.lan.start='100'
+uci set dhcp.lan.limit='150'
+uci set dhcp.lan.leasetime='12h'
+uci delete dhcp.lan.ignore 2>/dev/null
+
+uci commit network
+uci commit dhcp
+
+# 赋予热插拔脚本可执行权限
+chmod +x /etc/hotplug.d/net/99-auto-wan 2>/dev/null
+
+exit 0
