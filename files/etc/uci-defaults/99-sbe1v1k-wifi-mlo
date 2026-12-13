@@ -1,0 +1,30 @@
+#!/bin/sh
+
+[ -f /etc/config/wireless ] || wifi config
+
+# 启用原有三频射频并保持默认独立热点兼容老设备
+for idx in 0 1 2; do
+    uci set wireless.radio${idx}.disabled='0'
+    uci set wireless.radio${idx}.country='US'
+    uci set wireless.radio${idx}.mu_beamformer='1'
+    uci set wireless.default_radio${idx}.disabled='0'
+done
+
+# 新增 2.4G + 5G + 6G 三频聚合 MLD 热点 (OWRT-MLO)
+for idx in 0 1 2; do
+    uci set wireless.mlo_radio${idx}=wifi-iface
+    uci set wireless.mlo_radio${idx}.device="radio${idx}"
+    uci set wireless.mlo_radio${idx}.network='lan'
+    uci set wireless.mlo_radio${idx}.mode='ap'
+    uci set wireless.mlo_radio${idx}.ssid='OWRT-MLO'
+    uci set wireless.mlo_radio${idx}.encryption='sae'
+    uci set wireless.mlo_radio${idx}.key='12345678'
+    uci set wireless.mlo_radio${idx}.ieee80211w='2'
+    uci set wireless.mlo_radio${idx}.mlo='1'
+    uci set wireless.mlo_radio${idx}.ocv='0'
+done
+
+uci commit wireless
+wifi reload
+
+exit 0
