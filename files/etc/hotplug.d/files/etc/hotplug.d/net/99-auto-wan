@@ -1,0 +1,54 @@
+#!/bin/sh
+
+# 仅处理物理网口 eth* 的上线事件
+case "$INTERFACE" in
+	eth*) ;;
+	*) exit 0 ;;
+esac
+
+[ "$ACTION" = "add" ] || [ "$ACTION" = "move" ] || [ "$ACTION" = "online" ] || exit 0
+
+LOCKFILE="/tmp/auto-wan.lock"
+[ -f "$LOCKFILE" ] && exit 0
+touch "$LOCKFILE"
+trap 'rm -f "$LOCKFILE"' EXIT
+
+sleep 2
+[ "$(cat /sys/class/net/$INTERFACE/carrier 2>/dev/null)" = "1" ] || exit 0
+
+# 如果当前接口已经是 WAN，无需重复切换
+CUR_WAN=$(uci -q get network.wan.device)
+[ "$CUR_WAN" = "$INTERFACE" ] && exit 0
+
+# 如果当前 WAN 口已经拿到有效 IP 且链路正常，保持现有拓扑不抢占
+if [ -n "$CUR_WAN" ] && [ "$(cat /sys/class/net/$CUR_WAN/carrier 2>/dev/null)" = "1" ]; then
+	if ip -4 addr show dev "$CUR_WAN" 2>/dev/null | grep -q "inet "; then
+		exit 0
+	fi
+fi
+
+# 临时从 br-lan 摘除该接口并发送单次 DHCP 探测，判断另一端是否为上级路由/光猫
+brctl delif br-lan "$INTERFACE" 2>/dev/null
+ip link set "$INTERFACE" up
+
+if udhcpc -i "$INTERFACE" -n -q -t 2 -T 2 -A 1 >/dev/null 2>&1; then
+	# 探测到上游 DHCP 服务器！将该口切换为 WAN，其余所有 eth* 划入 br-lan
+	uci -q delete network.lan_dev.ports
+	for dev in /sys/class/net/eth*; do
+		[ -e "$dev" ] || continue
+		ifname=$(basename "$dev")
+		if [ "$ifname" != "$INTERFACE" ]; then
+			uci add_list network.lan_dev.ports="$ifname"
+		fi
+	done
+
+	uci set network.wan.device="$INTERFACE"
+	uci set network.wan6.device="$INTERFACE"
+	uci commit network
+	/etc/init.d/network reload
+else
+	# 未探测到上游 DHCP（说明插的是电脑/内网终端），恢复并入 br-lan
+	brctl addif br-lan "$INTERFACE" 2>/dev/null
+fi
+
+exit 0
