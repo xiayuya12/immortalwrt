@@ -1,0 +1,10 @@
+--- a/backport-include/linux/net.h
++++ b/backport-include/linux/net.h
+@@ -10,6 +10,7 @@
+ #define __BACKPORT_LINUX_NET_H
+ #include_next <linux/net.h>
+ 
++struct sockaddr_unsized;
+ #if LINUX_VERSION_IS_LESS(6,19,0)
+ static inline int backport_kernel_connect(struct socket *sock,
+ 					  struct sockaddr_unsized *addr,
