@@ -1,9 +1,6 @@
 --- a/net/wireless/sysfs.c
 +++ b/net/wireless/sysfs.c
-@@ -162,11 +162,11 @@ static struct attribute *ieee80211_attrs
- ATTRIBUTE_GROUPS(ieee80211);
- 
- #ifdef CONFIG_SYSFS
+@@ -155,5 +155,5 @@
 -static const void *wiphy_namespace(const struct device *d)
 +static const struct ns_common *wiphy_namespace(const struct device *d)
  {
@@ -11,6 +8,5 @@
  
 -	return wiphy_net(wiphy);
 +	return &wiphy_net(wiphy)->ns;
- }
- #endif
+
  
