@@ -1,0 +1,145 @@
+From: SBE1V1K test build <noreply@localhost>
+Subject: [PATCH] net: qrtr: add trace-only nameserver diagnostics (SBE1V1K)
+
+Single-variable trace-only diagnostic experiment for the 6.18.69
+QCN9274 concurrent probe failure. No capacity, protocol behavior or
+lookup limit changes, no HELLO ownership changes and no userspace
+qrtr-ns.
+
+Prefix all new dmesg lines with SBE-QRTR-DIAG:
+- qrtr_local_enqueue logs the real return value of sock_queue_rcv_skb
+  for the kernel nameserver port, plus sk_rmem_alloc, sk_rcvbuf,
+  sk_forward_alloc and ns receive qlen.
+- qrtr_ns_data_ready logs entry state and exit.
+- qrtr_ns_worker logs entry state, each command id/name, handler errors
+  and exit reason (drained/receiver error/alloc failure).
+
+Logging is rate-limited per callsite to limit perturbation.
+
+---
+--- a/net/qrtr/af_qrtr.c
++++ b/net/qrtr/af_qrtr.c
+@@ -846,6 +846,7 @@
+ {
+ 	struct qrtr_sock *ipc;
+ 	struct qrtr_cb *cb;
++	int rc;
+ 
+ 	ipc = qrtr_port_lookup(to->sq_port);
+ 	if (!ipc || &ipc->sk == skb->sk) { /* do not send to self */
+@@ -859,7 +860,24 @@
+ 	cb->src_node = from->sq_node;
+ 	cb->src_port = from->sq_port;
+ 
+-	if (sock_queue_rcv_skb(&ipc->sk, skb)) {
++	rc = sock_queue_rcv_skb(&ipc->sk, skb);
++	if (to->sq_port == QRTR_PORT_CTRL) {
++		if (rc)
++			pr_err_ratelimited("SBE-QRTR-DIAG local_enqueue ns rc=%d from=%u:%u rmem_alloc=%d rcvbuf=%d forward_alloc=%d qlen=%u\n",
++					   rc, from->sq_node, from->sq_port,
++					   atomic_read(&ipc->sk.sk_rmem_alloc),
++					   READ_ONCE(ipc->sk.sk_rcvbuf),
++					   READ_ONCE(ipc->sk.sk_forward_alloc),
++					   skb_queue_len(&ipc->sk.sk_receive_queue));
++		else
++			pr_info_ratelimited("SBE-QRTR-DIAG local_enqueue ns rc=0 from=%u:%u rmem_alloc=%d rcvbuf=%d forward_alloc=%d qlen=%u\n",
++					    from->sq_node, from->sq_port,
++					    atomic_read(&ipc->sk.sk_rmem_alloc),
++					    READ_ONCE(ipc->sk.sk_rcvbuf),
++					    READ_ONCE(ipc->sk.sk_forward_alloc),
++					    skb_queue_len(&ipc->sk.sk_receive_queue));
++	}
++	if (rc) {
+ 		qrtr_port_put(ipc);
+ 		kfree_skb(skb);
+ 		return -ENOSPC;
+--- a/net/qrtr/ns.c
++++ b/net/qrtr/ns.c
+@@ -655,9 +655,17 @@
+ 	msg.msg_name = (struct sockaddr *)&sq;
+ 	msg.msg_namelen = sizeof(sq);
+ 
++	pr_info_ratelimited("SBE-QRTR-DIAG ns_worker enter rmem_alloc=%d rcvbuf=%d forward_alloc=%d qlen=%u\n",
++			    atomic_read(&qrtr_ns.sock->sk->sk_rmem_alloc),
++			    READ_ONCE(qrtr_ns.sock->sk->sk_rcvbuf),
++			    READ_ONCE(qrtr_ns.sock->sk->sk_forward_alloc),
++			    skb_queue_len(&qrtr_ns.sock->sk->sk_receive_queue));
++
+ 	recv_buf = kzalloc(recv_buf_size, GFP_KERNEL);
+-	if (!recv_buf)
++	if (!recv_buf) {
++		pr_err_ratelimited("SBE-QRTR-DIAG ns_worker exit reason=alloc_failed\n");
+ 		return;
++	}
+ 
+ 	for (;;) {
+ 		iv.iov_base = recv_buf;
+@@ -666,10 +674,18 @@
+ 		msglen = kernel_recvmsg(qrtr_ns.sock, &msg, &iv, 1,
+ 					iv.iov_len, MSG_DONTWAIT);
+ 
+-		if (msglen == -EAGAIN)
+-			break;
++		if (msglen == -EAGAIN) {
++			pr_info_ratelimited("SBE-QRTR-DIAG ns_worker exit reason=drained rmem_alloc=%d rcvbuf=%d forward_alloc=%d qlen=%u\n",
++					    atomic_read(&qrtr_ns.sock->sk->sk_rmem_alloc),
++					    READ_ONCE(qrtr_ns.sock->sk->sk_rcvbuf),
++					    READ_ONCE(qrtr_ns.sock->sk->sk_forward_alloc),
++					    skb_queue_len(&qrtr_ns.sock->sk->sk_receive_queue));
++			break;
++		}
+ 
+ 		if (msglen < 0) {
++			pr_err_ratelimited("SBE-QRTR-DIAG ns_worker exit reason=recv_error msglen=%zd\n",
++					    msglen);
+ 			pr_err("error receiving packet: %zd\n", msglen);
+ 			break;
+ 		}
+@@ -677,9 +693,16 @@
+ 		pkt = recv_buf;
+ 		cmd = le32_to_cpu(pkt->cmd);
+ 		if (cmd < ARRAY_SIZE(qrtr_ctrl_pkt_strings) &&
+-		    qrtr_ctrl_pkt_strings[cmd])
++		    qrtr_ctrl_pkt_strings[cmd]) {
+ 			trace_qrtr_ns_message(qrtr_ctrl_pkt_strings[cmd],
+ 					      sq.sq_node, sq.sq_port);
++			pr_info_ratelimited("SBE-QRTR-DIAG ns_worker cmd=%u name=%s len=%zd from=%u:%u\n",
++					    cmd, qrtr_ctrl_pkt_strings[cmd], msglen,
++					    sq.sq_node, sq.sq_port);
++		} else {
++			pr_info_ratelimited("SBE-QRTR-DIAG ns_worker cmd=%u name=unknown len=%zd from=%u:%u\n",
++					    cmd, msglen, sq.sq_node, sq.sq_port);
++		}
+ 
+ 		ret = 0;
+ 		switch (cmd) {
+@@ -724,9 +747,12 @@
+ 			break;
+ 		}
+ 
+-		if (ret < 0)
++		if (ret < 0) {
++			pr_err_ratelimited("SBE-QRTR-DIAG ns_worker cmd_result cmd=%u ret=%d\n",
++					    cmd, ret);
+ 			pr_err_ratelimited("failed while handling packet from %d:%d",
+ 			       sq.sq_node, sq.sq_port);
++		}
+ 	}
+ 
+ 	kfree(recv_buf);
+@@ -734,9 +760,15 @@
+ 
+ static void qrtr_ns_data_ready(struct sock *sk)
+ {
++	pr_info_ratelimited("SBE-QRTR-DIAG ns_data_ready enter rmem_alloc=%d rcvbuf=%d forward_alloc=%d qlen=%u\n",
++			    atomic_read(&sk->sk_rmem_alloc),
++			    READ_ONCE(sk->sk_rcvbuf),
++			    READ_ONCE(sk->sk_forward_alloc),
++			    skb_queue_len(&sk->sk_receive_queue));
+ 	trace_sk_data_ready(sk);
+ 
+ 	queue_work(qrtr_ns.workqueue, &qrtr_ns.work);
++	pr_info_ratelimited("SBE-QRTR-DIAG ns_data_ready exit\n");
+ }
+ 
+ int qrtr_ns_init(void)
