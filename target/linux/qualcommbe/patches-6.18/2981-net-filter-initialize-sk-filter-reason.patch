@@ -1,0 +1,28 @@
+From: SBE1V1K test build <noreply@localhost>
+Subject: [PATCH] net: filter: initialize sk_filter_reason drop_reason
+
+Linux 6.18.69 refactored sk_filter_reason() to return the drop reason
+instead of the error code. sk_filter_trim_cap() only writes the reason on
+failure, so the successful/no-filter path returned an uninitialized local.
+sock_queue_rcv_skb_reason() then treated that garbage as a filter drop and
+sock_queue_rcv_skb() mapped it to -EPERM. This broke every AF_QIPCRTR local
+delivery (qrtr_local_enqueue() turns any nonzero into -ENOSPC), including
+QMI lookup registrations to the in-kernel nameserver.
+
+Initializing the local to SKB_NOT_DROPPED_YET (0) restores the intended
+success path; all real drop reasons set by sk_filter_trim_cap remain intact.
+
+Fixes: Linux 6.18.69 refactor of sk_filter_reason()
+Signed-off-by: SBE1V1K diagnostic build <noreply@localhost>
+---
+--- a/include/linux/filter.h
++++ b/include/linux/filter.h
+@@ -1146,7 +1146,7 @@ static inline int sk_filter(struct sock *sk, struct sk_buff *skb)
+ static inline enum skb_drop_reason
+ sk_filter_reason(struct sock *sk, struct sk_buff *skb)
+ {
+-	enum skb_drop_reason drop_reason;
++	enum skb_drop_reason drop_reason = SKB_NOT_DROPPED_YET;
+ 
+ 	sk_filter_trim_cap(sk, skb, 1, &drop_reason);
+ 	return drop_reason;
