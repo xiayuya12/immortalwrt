@@ -113,7 +113,7 @@ Signed-off-by: ViKing <viking.yfy@qq.com>
  #else
  	return NF_ACCEPT;
  #endif
-@@ -241,59 +257,140 @@ static int nf_ct_br_ipv6_check(const str
+@@ -241,62 +241,145 @@
  	return 0;
  }
  
@@ -198,33 +198,30 @@ Signed-off-by: ViKing <viking.yfy@qq.com>
  		return NF_ACCEPT;
  
 -	switch (skb->protocol) {
--	case htons(ETH_P_IP):
--		if (!pskb_may_pull(skb, sizeof(struct iphdr)))
 +	proto = skb->protocol;
 +
 +	if (ct && nf_ct_zone_id(nf_ct_zone(ct), CTINFO2DIR(ctinfo)) !=
 +			NF_CT_DEFAULT_ZONE_ID) {
 +		offset = nf_ct_bridge_inner(skb, &proto, &pppoe_len, NULL);
 +		if (offset < 0)
- 			return NF_ACCEPT;
++			goto invalid;
 +	}
 +
 +	switch (proto) {
-+	case htons(ETH_P_IP):
+ 	case htons(ETH_P_IP):
+-		if (!pskb_may_pull(skb, sizeof(struct iphdr)))
 +		if (!pskb_may_pull(skb, offset + sizeof(struct iphdr)))
-+			goto do_not_track;
+ 			goto invalid;
  
  		len = skb_ip_totlen(skb);
 -		if (pskb_trim_rcsum(skb, len))
--			return NF_ACCEPT;
 +		if (pppoe_len && pppoe_len != len)
 +			goto do_not_track;
 +		if (pskb_trim_rcsum(skb, offset + len))
-+			goto do_not_track;
+ 			return NF_DROP;
  
  		if (nf_ct_br_ip_check(skb))
--			return NF_ACCEPT;
-+			goto do_not_track;
+ 			goto invalid;
  
  		bridge_state.pf = NFPROTO_IPV4;
 -		ret = nf_ct_br_defrag4(skb, &bridge_state);
@@ -232,21 +229,18 @@ Signed-off-by: ViKing <viking.yfy@qq.com>
  		break;
  	case htons(ETH_P_IPV6):
 -		if (!pskb_may_pull(skb, sizeof(struct ipv6hdr)))
--			return NF_ACCEPT;
 +		if (!pskb_may_pull(skb, offset + sizeof(struct ipv6hdr)))
-+			goto do_not_track;
+ 			goto invalid;
  
  		len = sizeof(struct ipv6hdr) + skb_ipv6_payload_len(skb);
 -		if (pskb_trim_rcsum(skb, len))
--			return NF_ACCEPT;
 +		if (pppoe_len && pppoe_len != len)
 +			goto do_not_track;
 +		if (pskb_trim_rcsum(skb, offset + len))
-+			goto do_not_track;
+ 			return NF_DROP;
  
  		if (nf_ct_br_ipv6_check(skb))
--			return NF_ACCEPT;
-+			goto do_not_track;
+ 			goto invalid;
  
  		bridge_state.pf = NFPROTO_IPV6;
 -		ret = nf_ct_br_defrag6(skb, &bridge_state);
@@ -256,24 +250,32 @@ Signed-off-by: ViKing <viking.yfy@qq.com>
  		nf_reset_ct(skb);
  		nf_ct_set(skb, NULL, IP_CT_UNTRACKED);
 -		return NF_ACCEPT;
-+		goto do_not_track;
- 	}
- 
+-	}
+-
 -	if (ret != NF_ACCEPT)
 -		return ret;
+-
+-	return nf_conntrack_in(skb, &bridge_state);
++		goto do_not_track;
++	}
++
 +	if (ret == NF_ACCEPT)
 +		ret = nf_conntrack_in(skb, &bridge_state);
 +
 +do_not_track:
 +	if (offset && ret == NF_ACCEPT)
 +		skb_reset_network_header(skb);
- 
--	return nf_conntrack_in(skb, &bridge_state);
++
 +	return ret;
+ 
+ invalid:
+ 	nf_reset_ct(skb);
++	if (offset)
++		skb_reset_network_header(skb);
+ 	return NF_ACCEPT;
  }
  
- static unsigned int nf_ct_bridge_in(void *priv, struct sk_buff *skb,
-@@ -346,12 +443,22 @@ nf_ct_bridge_refrag(struct sk_buff *skb,
+@@ -346,12 +445,22 @@ nf_ct_bridge_refrag(struct sk_buff *skb,
  				  struct sk_buff *))
  {
  	struct nf_bridge_frag_data data;
@@ -297,7 +299,7 @@ Signed-off-by: ViKing <viking.yfy@qq.com>
  	case htons(ETH_P_IP):
  		nf_br_ip_fragment(state->net, state->sk, skb, &data, output);
  		break;
-@@ -372,11 +479,49 @@ static int nf_ct_bridge_frag_restore(str
+@@ -372,11 +481,49 @@ static int nf_ct_bridge_frag_restore(str
  {
  	int err;
  
@@ -351,7 +353,7 @@ Signed-off-by: ViKing <viking.yfy@qq.com>
  	if (data->vlan_present)
  		__vlan_hwaccel_put_tag(skb, data->vlan_proto, data->vlan_tci);
  	else if (skb_vlan_tag_present(skb))
-@@ -386,6 +531,10 @@ static int nf_ct_bridge_frag_restore(str
+@@ -386,6 +533,10 @@ static int nf_ct_bridge_frag_restore(str
  	skb_reset_mac_header(skb);
  
  	return 0;
